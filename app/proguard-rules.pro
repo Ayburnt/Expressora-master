@@ -1,84 +1,137 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+##############################################
+#               DEBUG SETTINGS
+##############################################
 
 # Keep line numbers for debugging
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# TensorFlow Lite - Keep model classes and native methods
--keep class org.tensorflow.lite.** { *; }
--keep class com.example.expressora.recognition.tflite.** { *; }
--keep class com.example.expressora.recognition.mediapipe.** { *; }
+##############################################
+#               TENSORFLOW LITE
+##############################################
 
-# Keep TFLite model assets
+# Keep TensorFlow Lite classes
+-keep class org.tensorflow.lite.** { *; }
+-keep class org.tensorflow.lite.support.** { *; }
+
+# Keep your TFLite recognition classes
+-keep class com.example.expressora.recognition.tflite.** { *; }
+
+# Keep model assets
 -keepclassmembers class * {
     @org.tensorflow.lite.support.common.FileUtil *;
 }
 
-# MediaPipe
+##############################################
+#               MEDIAPIPE
+##############################################
+
 -keep class com.google.mediapipe.** { *; }
 -dontwarn com.google.mediapipe.**
 
-# Kotlin coroutines
+##############################################
+#               ONNX RUNTIME
+##############################################
+
+-dontwarn ai.onnxruntime.**
+-keep class ai.onnxruntime.** { *; }
+
+##############################################
+#               GRPC / PROTOBUF
+##############################################
+
+-keep class io.grpc.** { *; }
+-dontwarn io.grpc.**
+
+-keep class com.google.protobuf.** { *; }
+-dontwarn com.google.protobuf.**
+
+##############################################
+#               FIREBASE
+##############################################
+
+-keep class com.google.firebase.** { *; }
+-dontwarn com.google.firebase.**
+
+##############################################
+#               KOTLIN
+##############################################
+
+# Coroutines internal keep rules
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+
 -keepclassmembers class kotlinx.coroutines.** {
     volatile <fields>;
 }
 
-# Kotlin serialization
+# Keep Kotlin serialization metadata
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 
-# Compose - keep ViewModel and StateFlow
+##############################################
+#               ANDROIDX + COMPOSE
+##############################################
+
+# Keep ViewModel, LiveData, StateFlow
 -keep class androidx.lifecycle.** { *; }
+
 -keep class androidx.compose.** { *; }
+
+# Keep ViewModel constructors
 -keepclassmembers class * extends androidx.lifecycle.ViewModel {
     <init>(...);
 }
 
-# Keep recognition engine classes
+##############################################
+#            CUSTOM RECOGNITION ENGINE
+##############################################
+
 -keep class com.example.expressora.recognition.** { *; }
--keepclassmembers class com.example.expressora.recognition.** {
-    *;
-}
+-keepclassmembers class com.example.expressora.recognition.** { *; }
 
-# Firebase
--keep class com.google.firebase.** { *; }
--dontwarn com.google.firebase.**
-
-# Keep BuildConfig for debug checks
--keepclassmembers class com.example.expressora.BuildConfig {
-    public static final boolean DEBUG;
-}
-
-# Prevent obfuscation of native method names for JNI
--keepclasseswithmembernames class * {
-    native <methods>;
-}
-
-# Keep Parcelable implementations
--keepclassmembers class * implements android.os.Parcelable {
-    public static final ** CREATOR;
-}
-
-# Keep custom views
+# Custom views for recognition
 -keep class com.example.expressora.recognition.view.** { *; }
 -keepclassmembers class com.example.expressora.recognition.view.** {
     public <init>(...);
 }
 
-# Exclude test classes from release builds (fixes R8 minification errors)
+##############################################
+#                 JNI / NATIVE
+##############################################
+
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+
+##############################################
+#                PARCELABLE
+##############################################
+
+-keepclassmembers class * implements android.os.Parcelable {
+    public static final ** CREATOR;
+}
+
+##############################################
+#                MISC RULES
+##############################################
+
+# Exclude known test frameworks
 -dontwarn org.robolectric.**
 -keep class org.robolectric.** { *; }
--dontwarn android.app.ActivityThread
 
-# Exclude all test classes
--keep class * extends junit.framework.TestCase { *; }
 -dontwarn junit.framework.**
 -dontwarn org.junit.**
 -dontwarn org.hamcrest.**
+
+# Avoid warnings from Android internals
+-dontwarn android.app.ActivityThread
+
+##############################################
+#              OPTIONAL WEBVIEW BLOCK
+##############################################
+
+# Uncomment if you expose JS interface in a WebView
+#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
+#    public *;
+#}
