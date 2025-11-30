@@ -1,11 +1,18 @@
 package com.example.expressora.dashboard.admin.settings
 
+import android.content.ContentResolver
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.util.Base64
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import com.example.expressora.utils.RoleValidationUtil
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,27 +42,35 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -63,6 +78,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -73,24 +90,36 @@ import com.example.expressora.R
 import com.example.expressora.auth.LoginActivity
 import com.example.expressora.components.admin_bottom_nav.BottomNav2
 import com.example.expressora.components.top_nav.TopNav
+import com.example.expressora.components.top_nav.rememberNotificationCount
 import com.example.expressora.dashboard.admin.analytics.AnalyticsDashboardActivity
 import com.example.expressora.dashboard.admin.communityspacemanagement.CommunitySpaceManagementActivity
 import com.example.expressora.dashboard.admin.learningmanagement.LearningManagementActivity
 import com.example.expressora.dashboard.admin.notification.NotificationActivity
 import com.example.expressora.dashboard.admin.quizmanagement.QuizManagementActivity
 import com.example.expressora.ui.theme.InterFontFamily
-import android.content.Context
-import androidx.compose.material3.*
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
-import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.Date
 
 private val MutedText = Color(0xFF666666)
 
 class AdminSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
+        
+        // Validate role before showing screen - redirect to login if not admin role
+        RoleValidationUtil.validateRoleAndRedirect(this, "admin") { isValid ->
+            if (!isValid) {
+                return@validateRoleAndRedirect // Will redirect to login
+            }
+            
+            // Show screen only if role is valid
+            setContent {
             val customSelectionColors = TextSelectionColors(
                 handleColor = Color(0xFFFACC15), backgroundColor = Color(0x33FACC15)
             )
@@ -99,43 +128,48 @@ class AdminSettingsActivity : ComponentActivity() {
 
             CompositionLocalProvider(LocalTextSelectionColors provides customSelectionColors) {
                 NavHost(navController = navController, startDestination = "settings") {
-                    composable("settings") { AdminSettingsScreen(navController) }
+                    composable("settings") {
+                        AdminSettingsScreen(navController)
+                    }
 
                     composable(
-                        route = "profile/{label}", arguments = listOf(navArgument("label") {
+                        route = "profile/{label}",
+                        arguments = listOf(navArgument("label") {
                             defaultValue = "Personal Information"
                         })
-                    ) { backStackEntry ->
+                    ) { backStackEntry: NavBackStackEntry ->
                         val label =
                             backStackEntry.arguments?.getString("label") ?: "Personal Information"
                         if (label == "Account Information") {
                             AdminAccountInfoScreen(navController, label)
                         } else {
-                            AdminUserProfileScreen(label)
+                            AdminUserProfileScreen(navController, label)
                         }
                     }
 
                     composable(
                         route = "change_email/{label}",
                         arguments = listOf(navArgument("label") { defaultValue = "Change Email" })
-                    ) { backStackEntry ->
+                    ) { backStackEntry: NavBackStackEntry ->
                         val label = backStackEntry.arguments?.getString("label") ?: "Change Email"
-                        AdminChangeEmailScreen(label)
+                        AdminChangeEmailScreen(navController, label)
                     }
 
                     composable(
-                        route = "change_password/{label}", arguments = listOf(navArgument("label") {
+                        route = "change_password/{label}",
+                        arguments = listOf(navArgument("label") {
                             defaultValue = "Change Password"
                         })
-                    ) { backStackEntry ->
+                    ) { backStackEntry: NavBackStackEntry ->
                         val label =
                             backStackEntry.arguments?.getString("label") ?: "Change Password"
-                        AdminChangePasswordScreen(label)
+                        AdminChangePasswordScreen(navController, label)
                     }
-                }
-            }
-        }
-    }
+                } // Close NavHost
+            } // Close CompositionLocalProvider
+            } // Close setContent
+        } // Close validateRoleAndRedirect lambda
+    } // Close onCreate
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -144,11 +178,17 @@ fun AdminSettingsScreen(navController: NavHostController) {
     val settingsItems = listOf("Personal Information", "Account Information", "Log Out")
     val context = LocalContext.current
     val logoutDialogVisible = remember { mutableStateOf(false) }
+    val sharedPref = remember { context.getSharedPreferences("user_session", Context.MODE_PRIVATE) }
+    val userEmail = remember { sharedPref.getString("user_email", "") ?: "" }
+    val userRole = remember { sharedPref.getString("user_role", "admin") ?: "admin" }
+    
+    // Dynamic notification count
+    val notificationCount = rememberNotificationCount(userEmail, userRole)
 
     Scaffold(
         topBar = {
         TopNav(
-            notificationCount = 2,
+            notificationCount = notificationCount,
             onProfileClick = { /* already in admin settings */ },
             onTranslateClick = {
                 context.startActivity(
@@ -281,6 +321,213 @@ fun performLogout(context: Context) {
     context.startActivity(intent)
 }
 
+// Helper function to hash password
+private fun hashPassword(password: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest(password.toByteArray())
+    return bytes.joinToString("") { "%02x".format(it) }
+}
+
+// Function to convert image to base64 string (FREE - no Firebase Storage/billing needed)
+// Returns data URI to store in Firestore
+suspend fun convertImageToBase64(context: Context, imageUri: Uri): Pair<String?, String?> {
+    return try {
+        val contentResolver: ContentResolver = context.contentResolver
+        val inputStream: InputStream? = contentResolver.openInputStream(imageUri)
+
+        if (inputStream == null) {
+            val errorMsg = "Failed to open input stream from URI: $imageUri"
+            android.util.Log.e("AdminSettings", errorMsg)
+            return Pair(null, errorMsg)
+        }
+
+        inputStream.use { stream: InputStream ->
+            // Decode the image
+            val bitmap = BitmapFactory.decodeStream(stream)
+
+            if (bitmap == null) {
+                val errorMsg = "Failed to decode image"
+                android.util.Log.e("AdminSettings", errorMsg)
+                return@use Pair<String?, String?>(null, errorMsg)
+            }
+
+            // Resize image to reduce size (max 800x800) to fit Firestore 1MB limit
+            val maxSize = 800
+            val width = bitmap.width
+            val height = bitmap.height
+            val scale = if (width > height) {
+                maxSize.toFloat() / width
+            } else {
+                maxSize.toFloat() / height
+            }
+
+            val resizedBitmap = if (scale < 1.0f) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (width * scale).toInt(),
+                    (height * scale).toInt(),
+                    true
+                )
+            } else {
+                bitmap
+            }
+
+            // Compress to JPEG (quality 70% to reduce size further)
+            val outputStream = ByteArrayOutputStream()
+            resizedBitmap.compress(Bitmap.CompressFormat.JPEG, 70, outputStream)
+            val imageBytes = outputStream.toByteArray()
+
+            // Convert to base64
+            val base64String = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+            val dataUri = "data:image/jpeg;base64,$base64String"
+
+            Pair(dataUri, null)
+        }
+    } catch (e: Exception) {
+        val errorMsg = "Error converting image: ${e.message ?: e.javaClass.simpleName}"
+        android.util.Log.e("AdminSettings", errorMsg, e)
+        e.printStackTrace()
+        Pair(null, errorMsg)
+    }
+}
+
+// Function to update firstName, lastName, and profile
+suspend fun updateUserProfile(
+    userId: String,
+    firstName: String,
+    lastName: String,
+    profile: String
+): Boolean {
+    return try {
+        val firestore = FirebaseFirestore.getInstance()
+        val updates = hashMapOf<String, Any>(
+            "firstName" to firstName,
+            "lastName" to lastName,
+            "profile" to profile
+        )
+        firestore.collection("users").document(userId).update(updates).await()
+        true
+    } catch (e: Exception) {
+        false
+    }
+}
+
+// Function to update password
+suspend fun updateUserPassword(userId: String, newPassword: String): Boolean {
+    return try {
+        val firestore = FirebaseFirestore.getInstance()
+        val hashedPassword = hashPassword(newPassword)
+        val updates = hashMapOf<String, Any>(
+            "password" to hashedPassword,
+            "updatedAt" to Date()
+        )
+        firestore.collection("users").document(userId).update(updates).await()
+        true
+    } catch (e: Exception) {
+        false
+    }
+}
+
+// Function to check if email exists with same role (not allowed)
+// Returns true if email exists with same role (different user) - meaning NOT allowed
+// Also checks if same email + different role has same password (not allowed)
+suspend fun checkEmailExistsWithSameRole(
+    email: String,
+    currentUserId: String,
+    newPasswordHash: String? = null
+): Boolean {
+    return try {
+        val firestore = FirebaseFirestore.getInstance()
+        val snapshot = firestore.collection("users").whereEqualTo("email", email).get().await()
+
+        if (snapshot.isEmpty) {
+            return false // Email doesn't exist, can use it
+        }
+
+        // Get current user's role and password
+        val currentUserDoc = firestore.collection("users").document(currentUserId).get().await()
+        val currentUserRole = currentUserDoc.getString("role") ?: ""
+        currentUserDoc.getString("password") ?: ""
+
+        // Check all documents with this email
+        for (doc in snapshot.documents) {
+            if (doc.id == currentUserId) {
+                continue // Skip current user
+            }
+
+            val existingRole = doc.getString("role") ?: ""
+            val existingPassword = doc.getString("password") ?: ""
+
+            // If email exists with same role (different user) - NOT allowed
+            if (existingRole == currentUserRole) {
+                return true
+            }
+
+            // If email exists with different role, check if password is the same (NOT allowed)
+            if (existingRole != currentUserRole && newPasswordHash != null) {
+                if (existingPassword == newPasswordHash) {
+                    return true // Same email + different role + same password = NOT allowed
+                }
+            }
+        }
+
+        // If we get here, email exists but with different role and different password - allowed
+        return false
+    } catch (e: Exception) {
+        false
+    }
+}
+
+// Function to update email
+suspend fun updateUserEmail(userId: String, newEmail: String): Boolean {
+    return try {
+        val firestore = FirebaseFirestore.getInstance()
+        val updates = hashMapOf<String, Any>(
+            "email" to newEmail,
+            "updatedAt" to Date()
+        )
+        firestore.collection("users").document(userId).update(updates).await()
+        true
+    } catch (e: Exception) {
+        false
+    }
+}
+
+// Function to get userId from email (since app uses Firestore auth, not Firebase Auth)
+suspend fun getUserIdFromEmail(email: String): String? {
+    return try {
+        val firestore = FirebaseFirestore.getInstance()
+        val snapshot = firestore.collection("users").whereEqualTo("email", email).get().await()
+        if (!snapshot.isEmpty) {
+            snapshot.documents[0].id // Return document ID as userId
+        } else {
+            null
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+// Function to get current user data
+suspend fun getCurrentUserData(userId: String): Map<String, Any>? {
+    return try {
+        val firestore = FirebaseFirestore.getInstance()
+        val doc = firestore.collection("users").document(userId).get().await()
+        if (doc.exists()) {
+            doc.data
+        } else {
+            null
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+// Helper function to get current user ID from SharedPreferences or Firestore
+fun getCurrentUserId(context: Context): String? {
+    val sharedPref = context.getSharedPreferences("user_session", Context.MODE_PRIVATE)
+    return sharedPref.getString("user_id", null)
+}
+
 @Composable
 fun AdminSettingsRow(label: String, showArrow: Boolean = true, onClick: () -> Unit) {
     Column(modifier = Modifier
@@ -341,11 +588,18 @@ fun AdminSettingsRowWithSubtitle(label: String, subtitle: String, onClick: () ->
 @Composable
 fun AdminAccountInfoScreen(navController: NavHostController, label: String) {
     val context = LocalContext.current
-    val email = "abc@proton.me"
+
+    // Load current email immediately from SharedPreferences (no delay)
+    val sharedPref = remember { context.getSharedPreferences("user_session", Context.MODE_PRIVATE) }
+    val email = remember { sharedPref.getString("user_email", "") ?: "" }
+    val userRole = remember { sharedPref.getString("user_role", "admin") ?: "admin" }
+    
+    // Dynamic notification count
+    val notificationCount = rememberNotificationCount(email, userRole)
 
     Scaffold(
         topBar = {
-        TopNav(notificationCount = 2, onProfileClick = {
+        TopNav(notificationCount = notificationCount, onProfileClick = {
             { /* already in admin settings */ }
         }, onTranslateClick = {
             context.startActivity(
@@ -409,20 +663,115 @@ fun AdminAccountInfoScreen(navController: NavHostController, label: String) {
 }
 
 @Composable
-fun AdminUserProfileScreen(label: String) {
-    var firstName by remember { mutableStateOf("") }
-    var lastName by remember { mutableStateOf("") }
-    var imageUri by remember { mutableStateOf<Uri?>(null) }
+fun AdminUserProfileScreen(navController: NavHostController, label: String) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    // Load from SharedPreferences immediately (no delay)
+    val sharedPref = remember { context.getSharedPreferences("user_session", Context.MODE_PRIVATE) }
+    val userEmail = remember { sharedPref.getString("user_email", null) }
+    val userRole = remember { sharedPref.getString("user_role", "admin") ?: "admin" }
+    
+    // Dynamic notification count
+    val notificationCount = rememberNotificationCount(userEmail ?: "", userRole)
+
+    // Try to load cached data from SharedPreferences first (immediate display)
+    val cachedFirstName = remember { sharedPref.getString("cached_firstName", "") ?: "" }
+    val cachedLastName = remember { sharedPref.getString("cached_lastName", "") ?: "" }
+    val cachedProfileUrl = remember { sharedPref.getString("cached_profileUrl", "") ?: "" }
+
+    // Initialize with cached values immediately (no delay)
+    var firstName by remember { mutableStateOf(cachedFirstName) }
+    var lastName by remember { mutableStateOf(cachedLastName) }
+    var imageUri by remember { mutableStateOf<Uri?>(null) }
+    var profileUrl by remember { mutableStateOf(cachedProfileUrl) }
+    var isLoading by remember { mutableStateOf(false) }
+    var userId by remember { mutableStateOf<String?>(null) }
+
+    // Track original values to detect changes
+    var originalFirstName by remember { mutableStateOf(cachedFirstName) }
+    var originalLastName by remember { mutableStateOf(cachedLastName) }
+    var originalProfileUrl by remember { mutableStateOf(cachedProfileUrl) }
+
+    // Load user data from Firestore in background (update cache)
+    LaunchedEffect(userEmail) {
+        if (userEmail != null) {
+            // Get userId from Firestore using email
+            val fetchedUserId = getUserIdFromEmail(userEmail)
+            userId = fetchedUserId
+
+            if (fetchedUserId != null) {
+                val userData = getCurrentUserData(fetchedUserId)
+                userData?.let {
+                    val loadedFirstName = it["firstName"] as? String ?: ""
+                    val loadedLastName = it["lastName"] as? String ?: ""
+                    val loadedProfileUrl = it["profile"] as? String ?: ""
+
+                    // Update state (will trigger recomposition)
+                    firstName = loadedFirstName
+                    lastName = loadedLastName
+                    profileUrl = loadedProfileUrl
+
+                    // Debug logging
+                    android.util.Log.d(
+                        "AdminSettings",
+                        "Loaded profileUrl length: ${loadedProfileUrl.length}"
+                    )
+                    android.util.Log.d(
+                        "AdminSettings",
+                        "Loaded profileUrl starts with: ${loadedProfileUrl.take(50)}"
+                    )
+
+                    // Store original values
+                    originalFirstName = loadedFirstName
+                    originalLastName = loadedLastName
+                    originalProfileUrl = loadedProfileUrl
+
+                    // Cache in SharedPreferences for immediate loading next time
+                    with(sharedPref.edit()) {
+                        putString("cached_firstName", loadedFirstName)
+                        putString("cached_lastName", loadedLastName)
+                        putString("cached_profileUrl", loadedProfileUrl)
+                        apply()
+                    }
+
+                    android.util.Log.d("AdminSettings", "Cached profileUrl in SharedPreferences")
+
+                    // Only set imageUri if it's a local URI (not a Firebase Storage URL)
+                    // Firebase Storage URLs should be displayed directly from profileUrl
+                    if (profileUrl.isNotEmpty() && !profileUrl.startsWith("http://") && !profileUrl.startsWith(
+                            "https://"
+                        )
+                    ) {
+                        try {
+                            val parsedUri = Uri.parse(profileUrl)
+                            // Only set if it's a local URI (content:// or file://)
+                            if (parsedUri.scheme == "content" || parsedUri.scheme == "file") {
+                                imageUri = parsedUri
+                            }
+                        } catch (e: Exception) {
+                            // Invalid URI, ignore
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? -> uri?.let { imageUri = it } }
+    ) { uri: Uri? ->
+        uri?.let {
+            imageUri = it
+            // Don't update profileUrl here - we'll upload and get the URL when saving
+            // This way we can detect if a new image was selected
+        }
+    }
 
     Scaffold(
         topBar = {
         TopNav(
-            notificationCount = 2,
+            notificationCount = notificationCount,
             onProfileClick = { /* already in admin settings */ },
             onTranslateClick = {
                 context.startActivity(
@@ -474,7 +823,10 @@ fun AdminUserProfileScreen(label: String) {
                         contentAlignment = Alignment.Center
                     ) {
                         when {
-                            imageUri != null -> {
+                            // Priority 1: Show newly selected image (local URI from image picker)
+                            imageUri != null && !imageUri.toString()
+                                .startsWith("http://") && !imageUri.toString()
+                                .startsWith("https://") -> {
                                 AsyncImage(
                                     model = imageUri,
                                     contentDescription = "Profile Image",
@@ -484,7 +836,113 @@ fun AdminUserProfileScreen(label: String) {
                                         .clip(CircleShape)
                                 )
                             }
+                            // Priority 2: Show saved profile picture from base64 data URI (persists after logout/login)
+                            profileUrl.isNotEmpty() && profileUrl.startsWith("data:image") -> {
+                                // Decode base64 data URI to Bitmap for display
+                                val bitmap = remember(profileUrl) {
+                                    try {
+                                        android.util.Log.d(
+                                            "AdminSettings",
+                                            "Decoding base64 image, profileUrl length: ${profileUrl.length}"
+                                        )
+                                        // Extract base64 string from data URI: "data:image/jpeg;base64,<base64_string>"
+                                        val base64String = profileUrl.substringAfter(",")
+                                        if (base64String.isEmpty()) {
+                                            android.util.Log.e(
+                                                "AdminSettings",
+                                                "Base64 string is empty"
+                                            )
+                                            return@remember null
+                                        }
+                                        val imageBytes = Base64.decode(base64String, Base64.NO_WRAP)
+                                        android.util.Log.d(
+                                            "AdminSettings",
+                                            "Decoded image bytes length: ${imageBytes.size}"
+                                        )
+                                        val decodedBitmap = BitmapFactory.decodeByteArray(
+                                            imageBytes,
+                                            0,
+                                            imageBytes.size
+                                        )
+                                        if (decodedBitmap == null) {
+                                            android.util.Log.e(
+                                                "AdminSettings",
+                                                "Failed to decode bitmap from bytes"
+                                            )
+                                        } else {
+                                            android.util.Log.d(
+                                                "AdminSettings",
+                                                "Successfully decoded bitmap: ${decodedBitmap.width}x${decodedBitmap.height}"
+                                            )
+                                        }
+                                        decodedBitmap
+                                    } catch (e: Exception) {
+                                        android.util.Log.e(
+                                            "AdminSettings",
+                                            "Failed to decode base64 image: ${e.message}",
+                                            e
+                                        )
+                                        e.printStackTrace()
+                                        null
+                                    }
+                                }
 
+                                if (bitmap != null) {
+                                    Image(
+                                        bitmap = bitmap.asImageBitmap(),
+                                        contentDescription = "Profile Image",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                    )
+                                } else {
+                                    // Fallback to placeholder if decoding fails
+                                    android.util.Log.w(
+                                        "AdminSettings",
+                                        "Bitmap is null, showing placeholder"
+                                    )
+                                    AestheticProfilePlaceholder(
+                                        firstName = firstName, drawableRes = R.drawable.profile
+                                    )
+                                }
+                            }
+                            // Priority 3: Show saved profile picture from URL (http/https)
+                            profileUrl.isNotEmpty() && (profileUrl.startsWith("http://") || profileUrl.startsWith(
+                                "https://"
+                            )) -> {
+                                AsyncImage(
+                                    model = profileUrl,
+                                    contentDescription = "Profile Image",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape),
+                                    error = painterResource(id = R.drawable.profile)
+                                )
+                            }
+
+                            profileUrl.isNotEmpty() -> {
+                                // Try to load from local URI if it's a file path
+                                // Note: Local URIs may not persist after app restart
+                                val parsedUri = runCatching { Uri.parse(profileUrl) }.getOrNull()
+                                if (parsedUri != null && (parsedUri.scheme == "content" || parsedUri.scheme == "file")) {
+                                    AsyncImage(
+                                        model = parsedUri,
+                                        contentDescription = "Profile Image",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape),
+                                        error = painterResource(id = R.drawable.profile)
+                                    )
+                                } else {
+                                    // Invalid URI or file doesn't exist, show placeholder
+                                    AestheticProfilePlaceholder(
+                                        firstName = firstName, drawableRes = R.drawable.profile
+                                    )
+                                }
+                            }
                             else -> {
                                 AestheticProfilePlaceholder(
                                     firstName = firstName, drawableRes = R.drawable.profile
@@ -526,8 +984,18 @@ fun AdminUserProfileScreen(label: String) {
                     value = firstName,
                     onValueChange = { firstName = it },
                     placeholder = {
-                        Text("Firstname", color = Color.Black, fontFamily = InterFontFamily)
+                        Text(
+                            "Firstname",
+                            color = Color.Black,
+                            fontFamily = InterFontFamily,
+                            fontSize = 16.sp
+                        )
                     },
+                    textStyle = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 16.sp,
+                        color = Color.Black
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = TextFieldDefaults.colors(
@@ -548,8 +1016,18 @@ fun AdminUserProfileScreen(label: String) {
                     value = lastName,
                     onValueChange = { lastName = it },
                     placeholder = {
-                        Text("Lastname", color = Color.Black, fontFamily = InterFontFamily)
+                        Text(
+                            "Lastname",
+                            color = Color.Black,
+                            fontFamily = InterFontFamily,
+                            fontSize = 16.sp
+                        )
                     },
+                    textStyle = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 16.sp,
+                        color = Color.Black
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = TextFieldDefaults.colors(
@@ -566,23 +1044,167 @@ fun AdminUserProfileScreen(label: String) {
 
                 Spacer(modifier = Modifier.height(24.dp))
 
+                // Check if there are any changes
+                val trimmedFirstName = firstName.trim()
+                val trimmedLastName = lastName.trim()
+                val firstNameChanged = trimmedFirstName != originalFirstName
+                val lastNameChanged = trimmedLastName != originalLastName
+                // Profile changed if a new image was selected (imageUri is different from saved profileUrl)
+                val profileChanged = imageUri != null && (imageUri.toString() != originalProfileUrl)
+                val hasChanges = firstNameChanged || lastNameChanged || profileChanged
+
                 Button(
                     onClick = {
-                        {/* Save logic */ }
+                        if (isLoading) return@Button // Prevent multiple clicks
+
+                        if (userId == null) {
+                            Toast.makeText(context, "User not logged in", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+
+                        // If only profile is being changed, require both firstName and lastName to have values
+                        if (profileChanged && !firstNameChanged && !lastNameChanged) {
+                            if (trimmedFirstName.isEmpty() || trimmedLastName.isEmpty()) {
+                                Toast.makeText(
+                                    context,
+                                    "First name and last name must be filled before changing profile picture",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                return@Button
+                            }
+                        }
+
+                        // If firstName or lastName is being changed, both must have values
+                        if (firstNameChanged || lastNameChanged) {
+                            if (trimmedFirstName.isEmpty()) {
+                                Toast.makeText(
+                                    context,
+                                    "First name is required",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@Button
+                            }
+                            if (trimmedLastName.isEmpty()) {
+                                Toast.makeText(context, "Last name is required", Toast.LENGTH_SHORT)
+                                    .show()
+                                return@Button
+                            }
+                        }
+
+                        isLoading = true
+                        coroutineScope.launch {
+                            var finalProfileUrl = profileUrl
+
+                            // If a new image was selected (imageUri is not null and different from saved profileUrl)
+                            // and it's a local URI (not already a URL), upload it to Firebase Storage
+                            val currentImageUri = imageUri
+                            if (currentImageUri != null && profileChanged) {
+                                val uriString = currentImageUri.toString()
+                                // Check if it's a local URI (not already a URL or data URI)
+                                if (!uriString.startsWith("http://") && !uriString.startsWith("https://") && !uriString.startsWith(
+                                        "data:image"
+                                    )
+                                ) {
+                                    // Convert image to base64 (FREE - no Firebase Storage/billing needed)
+                                    try {
+                                        val (base64Uri, errorMessage) = convertImageToBase64(
+                                            context,
+                                            currentImageUri
+                                        )
+                                        if (base64Uri != null) {
+                                            finalProfileUrl =
+                                                base64Uri // Store base64 data URI in Firestore
+                                        } else {
+                                            isLoading = false
+                                            val errorMsg = errorMessage ?: "Unknown error occurred"
+                                            android.util.Log.e(
+                                                "AdminSettings",
+                                                "Image conversion failed: $errorMsg"
+                                            )
+                                            Toast.makeText(
+                                                context,
+                                                "Failed to process image: $errorMsg",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                            return@launch
+                                        }
+                                    } catch (e: Exception) {
+                                        isLoading = false
+                                        android.util.Log.e(
+                                            "AdminSettings",
+                                            "Exception during image conversion: ${e.message}",
+                                            e
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            "Failed to process image: ${e.localizedMessage ?: e.message}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        return@launch
+                                    }
+                                } else {
+                                    // Already a URL or data URI, use it as is
+                                    finalProfileUrl = uriString
+                                }
+                            }
+
+                            val success = updateUserProfile(
+                                userId = userId!!,
+                                firstName = trimmedFirstName,
+                                lastName = trimmedLastName,
+                                profile = finalProfileUrl
+                            )
+                            isLoading = false
+                            if (success) {
+                                // Update cache in SharedPreferences for immediate loading next time
+                                with(sharedPref.edit()) {
+                                    putString("cached_firstName", trimmedFirstName)
+                                    putString("cached_lastName", trimmedLastName)
+                                    putString("cached_profileUrl", finalProfileUrl)
+                                    apply()
+                                }
+
+                                Toast.makeText(
+                                    context,
+                                    "Profile updated successfully",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+
+                                // Navigate back to settings
+                                navController.popBackStack()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Failed to update profile",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     },
+                    enabled = hasChanges,
                     modifier = Modifier
                         .width(150.dp)
                         .height(35.dp),
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFFACC15), contentColor = Color.Black
+                        containerColor = Color(0xFFFACC15),
+                        contentColor = Color.Black,
+                        disabledContainerColor = Color(0xFFEEEEEE),
+                        disabledContentColor = Color.Black
                     )
                 ) {
-                    Text(
-                        text = "Save Changes",
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = InterFontFamily
-                    )
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            color = Color.Black, modifier = Modifier.size(18.dp), strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text(
+                            "Save Changes",
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = InterFontFamily,
+                            color = Color.Black
+                        )
+                    }
                 }
             }
         }
@@ -627,16 +1249,49 @@ fun AestheticProfilePlaceholder(firstName: String, drawableRes: Int) {
 }
 
 @Composable
-fun AdminChangeEmailScreen(label: String) {
-    var newEmail by remember { mutableStateOf("") }
+fun AdminChangeEmailScreen(navController: NavHostController, label: String) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val textColor = Color.Black
+
+    // Load current email immediately from SharedPreferences
+    val sharedPref = remember { context.getSharedPreferences("user_session", Context.MODE_PRIVATE) }
+    val initialEmail = remember { sharedPref.getString("user_email", "") ?: "" }
+    val userRole = remember { sharedPref.getString("user_role", "admin") ?: "admin" }
+    
+    // Dynamic notification count
+    val notificationCount = rememberNotificationCount(initialEmail, userRole)
+
+    var newEmail by remember { mutableStateOf(initialEmail) }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val textColor = Color.Black
+    var isLoading by remember { mutableStateOf(false) }
+    var userId by remember { mutableStateOf<String?>(null) }
+    var originalEmail by remember { mutableStateOf(initialEmail) }
+
+    // Load userId and verify email in background
+    LaunchedEffect(Unit) {
+        if (initialEmail.isNotEmpty()) {
+            // Get userId from Firestore using email
+            val fetchedUserId = getUserIdFromEmail(initialEmail)
+            userId = fetchedUserId
+
+            if (fetchedUserId != null) {
+                val userData = getCurrentUserData(fetchedUserId)
+                userData?.let {
+                    val currentEmail = it["email"] as? String ?: ""
+                    if (currentEmail.isNotEmpty() && currentEmail != newEmail) {
+                        newEmail = currentEmail
+                        originalEmail = currentEmail
+                    }
+                }
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
-        TopNav(notificationCount = 2, onProfileClick = {
+        TopNav(notificationCount = notificationCount, onProfileClick = {
             { /* already in admin settings */ }
         }, onTranslateClick = {
             context.startActivity(
@@ -696,7 +1351,19 @@ fun AdminChangeEmailScreen(label: String) {
                 TextField(
                     value = newEmail,
                     onValueChange = { newEmail = it },
-                    placeholder = { Text("New email address", fontFamily = InterFontFamily) },
+                    placeholder = {
+                        Text(
+                            "New email address",
+                            color = Color.Black,
+                            fontFamily = InterFontFamily,
+                            fontSize = 16.sp
+                        )
+                    },
+                    textStyle = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 16.sp,
+                        color = Color.Black
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = TextFieldDefaults.colors(
@@ -716,8 +1383,18 @@ fun AdminChangeEmailScreen(label: String) {
                     value = password,
                     onValueChange = { password = it },
                     placeholder = {
-                        Text("Password", color = textColor, fontFamily = InterFontFamily)
+                        Text(
+                            "Password",
+                            color = textColor,
+                            fontFamily = InterFontFamily,
+                            fontSize = 16.sp
+                        )
                     },
+                    textStyle = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 16.sp,
+                        color = textColor
+                    ),
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -746,21 +1423,171 @@ fun AdminChangeEmailScreen(label: String) {
 
                 Spacer(modifier = Modifier.height(24.dp))
 
+                // Check if email changed
+                val emailChanged = newEmail.trim() != originalEmail
+                val hasChanges = emailChanged
+
                 Button(
-                    onClick = { /* Save new email logic */ },
+                    onClick = {
+                        if (isLoading) return@Button // Prevent multiple clicks
+
+                        if (userId == null) {
+                            Toast.makeText(context, "User not logged in", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+
+                        // Validation
+                        val trimmedEmail = newEmail.trim()
+                        if (trimmedEmail.isEmpty()) {
+                            Toast.makeText(context, "Please enter email", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+
+                        // Validate email format
+                        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
+                            Toast.makeText(
+                                context,
+                                "Please enter a valid email address",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@Button
+                        }
+
+                        // Additional email validation - check for proper email structure
+                        if (!trimmedEmail.contains("@") || !trimmedEmail.contains(".")) {
+                            Toast.makeText(
+                                context,
+                                "Please enter a valid email address",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@Button
+                        }
+
+                        val emailParts = trimmedEmail.split("@")
+                        if (emailParts.size != 2 || emailParts[0].isEmpty() || emailParts[1].isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                "Please enter a valid email address",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@Button
+                        }
+
+                        val domainParts = emailParts[1].split(".")
+                        if (domainParts.size < 2 || domainParts.any { it.isEmpty() }) {
+                            Toast.makeText(
+                                context,
+                                "Please enter a valid email address",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@Button
+                        }
+
+                        // If email changed, password is required
+                        if (emailChanged && password.isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                "Please enter current password to change email",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@Button
+                        }
+
+                        isLoading = true
+                        coroutineScope.launch {
+                            // If email changed, verify password first
+                            if (emailChanged) {
+                                val userData = getCurrentUserData(userId!!)
+                                val storedPasswordHash = userData?.get("password") as? String ?: ""
+                                val passwordHash = hashPassword(password)
+
+                                if (storedPasswordHash != passwordHash) {
+                                    isLoading = false
+                                    Toast.makeText(
+                                        context,
+                                        "Password is incorrect",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    return@launch
+                                }
+
+                                // Get current user's password hash to check
+                                val currentPasswordHash = passwordHash
+
+                                // Check if email exists with same role OR same email + different role + same password (not allowed)
+                                val emailExistsWithSameRole = checkEmailExistsWithSameRole(
+                                    trimmedEmail,
+                                    userId!!,
+                                    currentPasswordHash
+                                )
+                                if (emailExistsWithSameRole) {
+                                    isLoading = false
+                                    Toast.makeText(
+                                        context,
+                                        "Email already exists with the same role, or same email with different role has the same password",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@launch
+                                }
+                            }
+
+                            // Update email in Firestore
+                            val success = updateUserEmail(userId!!, trimmedEmail)
+
+                            if (success) {
+                                // Update SharedPreferences with new email
+                                val sharedPref = context.getSharedPreferences(
+                                    "user_session",
+                                    Context.MODE_PRIVATE
+                                )
+                                with(sharedPref.edit()) {
+                                    putString("user_email", trimmedEmail)
+                                    apply()
+                                }
+
+                                isLoading = false
+                                Toast.makeText(
+                                    context,
+                                    "Email updated successfully",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+
+                                // Navigate back to settings
+                                navController.popBackStack()
+                            } else {
+                                isLoading = false
+                                Toast.makeText(
+                                    context,
+                                    "Failed to update email",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    },
+                    enabled = hasChanges,
                     modifier = Modifier
                         .width(150.dp)
                         .height(35.dp),
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFFACC15), contentColor = Color.Black
+                        containerColor = Color(0xFFFACC15),
+                        contentColor = Color.Black,
+                        disabledContainerColor = Color(0xFFEEEEEE),
+                        disabledContentColor = Color.Black
                     )
                 ) {
-                    Text(
-                        text = "Save Changes",
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = InterFontFamily
-                    )
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            color = Color.Black, modifier = Modifier.size(18.dp), strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text(
+                            "Save Changes",
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = InterFontFamily,
+                            color = Color.Black
+                        )
+                    }
                 }
             }
         }
@@ -768,21 +1595,40 @@ fun AdminChangeEmailScreen(label: String) {
 }
 
 @Composable
-fun AdminChangePasswordScreen(label: String) {
+fun AdminChangePasswordScreen(navController: NavHostController, label: String) {
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var isLoading by remember { mutableStateOf(false) }
+    var userId by remember { mutableStateOf<String?>(null) }
 
     var currentPasswordVisible by remember { mutableStateOf(false) }
     var newPasswordVisible by remember { mutableStateOf(false) }
     var confirmPasswordVisible by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val textColor = Color.Black
+
+    // Get userId when screen opens
+    val sharedPref = remember { context.getSharedPreferences("user_session", Context.MODE_PRIVATE) }
+    val userEmail = remember { sharedPref.getString("user_email", "") ?: "" }
+    val userRole = remember { sharedPref.getString("user_role", "admin") ?: "admin" }
+    
+    // Dynamic notification count
+    val notificationCount = rememberNotificationCount(userEmail, userRole)
+    
+    LaunchedEffect(Unit) {
+        if (userEmail.isNotEmpty()) {
+            // Get userId from Firestore using email
+            val fetchedUserId = getUserIdFromEmail(userEmail)
+            userId = fetchedUserId
+        }
+    }
 
     Scaffold(
         topBar = {
-        TopNav(notificationCount = 2, onProfileClick = {
+        TopNav(notificationCount = notificationCount, onProfileClick = {
             { /* already in admin settings */ }
         }, onTranslateClick = {
             context.startActivity(
@@ -842,7 +1688,19 @@ fun AdminChangePasswordScreen(label: String) {
                 TextField(
                     value = currentPassword,
                     onValueChange = { currentPassword = it },
-                    placeholder = { Text("Current password", fontFamily = InterFontFamily) },
+                    placeholder = {
+                        Text(
+                            "Current password",
+                            color = textColor,
+                            fontFamily = InterFontFamily,
+                            fontSize = 16.sp
+                        )
+                    },
+                    textStyle = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 16.sp,
+                        color = textColor
+                    ),
                     visualTransformation = if (currentPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -873,7 +1731,19 @@ fun AdminChangePasswordScreen(label: String) {
                 TextField(
                     value = newPassword,
                     onValueChange = { newPassword = it },
-                    placeholder = { Text("New password", fontFamily = InterFontFamily) },
+                    placeholder = {
+                        Text(
+                            "New password",
+                            color = textColor,
+                            fontFamily = InterFontFamily,
+                            fontSize = 16.sp
+                        )
+                    },
+                    textStyle = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 16.sp,
+                        color = textColor
+                    ),
                     visualTransformation = if (newPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -904,7 +1774,19 @@ fun AdminChangePasswordScreen(label: String) {
                 TextField(
                     value = confirmPassword,
                     onValueChange = { confirmPassword = it },
-                    placeholder = { Text("Confirm password", fontFamily = InterFontFamily) },
+                    placeholder = {
+                        Text(
+                            "Confirm password",
+                            color = textColor,
+                            fontFamily = InterFontFamily,
+                            fontSize = 16.sp
+                        )
+                    },
+                    textStyle = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 16.sp,
+                        color = textColor
+                    ),
                     visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -932,21 +1814,157 @@ fun AdminChangePasswordScreen(label: String) {
 
                 Spacer(modifier = Modifier.height(24.dp))
 
+                // Check if there are any changes
+                val hasChanges =
+                    currentPassword.isNotEmpty() || newPassword.isNotEmpty() || confirmPassword.isNotEmpty()
+
                 Button(
-                    onClick = { /* Save new password logic */ },
+                    onClick = {
+                        if (isLoading) return@Button // Prevent multiple clicks
+
+                        if (userId == null) {
+                            Toast.makeText(context, "User not logged in", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+
+                        // Validation
+                        if (currentPassword.isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                "Please enter current password",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@Button
+                        }
+                        if (newPassword.isEmpty()) {
+                            Toast.makeText(context, "Please enter new password", Toast.LENGTH_SHORT)
+                                .show()
+                            return@Button
+                        }
+                        if (newPassword != confirmPassword) {
+                            Toast.makeText(context, "Passwords do not match", Toast.LENGTH_SHORT)
+                                .show()
+                            return@Button
+                        }
+                        // Password requirements (same as sign up)
+                        if (newPassword.length < 8) {
+                            Toast.makeText(
+                                context,
+                                "Password must be at least 8 characters long",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@Button
+                        }
+                        if (!newPassword.any { it.isDigit() }) {
+                            Toast.makeText(
+                                context,
+                                "Password must contain at least one number",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@Button
+                        }
+                        if (!newPassword.any { it.isLetter() }) {
+                            Toast.makeText(
+                                context,
+                                "Password must contain at least one letter",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@Button
+                        }
+                        if (!newPassword.any { !it.isLetterOrDigit() }) {
+                            Toast.makeText(
+                                context,
+                                "Password must include at least one special character (e.g., !@#\$%^&*)",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@Button
+                        }
+
+                        isLoading = true
+                        coroutineScope.launch {
+                            // Verify current password
+                            val userData = getCurrentUserData(userId!!)
+                            val storedPasswordHash = userData?.get("password") as? String ?: ""
+                            val currentPasswordHash = hashPassword(currentPassword)
+
+                            if (storedPasswordHash != currentPasswordHash) {
+                                isLoading = false
+                                Toast.makeText(
+                                    context,
+                                    "Current password is incorrect",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@launch
+                            }
+
+                            // Get current user's email to check if same email + different role has same password
+                            val currentEmail = userData?.get("email") as? String ?: ""
+                            val newPasswordHash = hashPassword(newPassword)
+
+                            // Check if same email + different role has same password (not allowed)
+                            if (currentEmail.isNotEmpty()) {
+                                val emailExistsWithSamePassword = checkEmailExistsWithSameRole(
+                                    currentEmail,
+                                    userId!!,
+                                    newPasswordHash
+                                )
+                                if (emailExistsWithSamePassword) {
+                                    isLoading = false
+                                    Toast.makeText(
+                                        context,
+                                        "Cannot use same password. Same email with different role must have different password",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@launch
+                                }
+                            }
+
+                            // Update password
+                            val success = updateUserPassword(userId!!, newPassword)
+                            isLoading = false
+
+                            if (success) {
+                                Toast.makeText(
+                                    context,
+                                    "Password updated successfully",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+
+                                // Navigate back to settings
+                                navController.popBackStack()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Failed to update password",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    },
+                    enabled = hasChanges,
                     modifier = Modifier
                         .width(150.dp)
                         .height(35.dp),
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFFACC15), contentColor = Color.Black
+                        containerColor = Color(0xFFFACC15),
+                        contentColor = Color.Black,
+                        disabledContainerColor = Color(0xFFEEEEEE),
+                        disabledContentColor = Color.Black
                     )
                 ) {
-                    Text(
-                        text = "Save Changes",
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = InterFontFamily
-                    )
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            color = Color.Black, modifier = Modifier.size(18.dp), strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text(
+                            "Save Changes",
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = InterFontFamily,
+                            color = Color.Black
+                        )
+                    }
                 }
             }
         }
@@ -963,5 +1981,6 @@ fun PreviewAccountInfoScreen() {
 @Preview(showBackground = true)
 @Composable
 fun PreviewProfileScreen() {
-    AdminUserProfileScreen("Personal Information")
+    val navController = rememberNavController()
+    AdminUserProfileScreen(navController, "Personal Information")
 }
