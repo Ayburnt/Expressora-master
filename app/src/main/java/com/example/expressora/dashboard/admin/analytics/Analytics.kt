@@ -14,14 +14,17 @@ import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.example.expressora.utils.RoleValidationUtil
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,11 +48,15 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,10 +76,12 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.expressora.components.admin_bottom_nav.BottomNav2
 import com.example.expressora.components.top_nav.TopNav
+import com.example.expressora.components.top_nav.rememberNotificationCount
 import com.example.expressora.dashboard.admin.communityspacemanagement.CommunitySpaceManagementActivity
 import com.example.expressora.dashboard.admin.learningmanagement.LearningManagementActivity
 import com.example.expressora.dashboard.admin.notification.NotificationActivity
@@ -87,6 +96,13 @@ import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import com.example.expressora.backend.AnalyticsRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 
 val MainColor = Color(0xFFFACC15)
 
@@ -97,7 +113,9 @@ data class DashboardData(
     val lessonViews: List<Pair<String, Int>>,
     val completionRate: Float,
     val mostViewedLesson: String,
+    val mostViewedCount: Int,
     val leastViewedLesson: String,
+    val leastViewedCount: Int,
     val quizCorrect: Int,
     val quizWrong: Int,
     val mostAttemptedQuiz: String,
@@ -109,35 +127,109 @@ data class DashboardData(
 class AnalyticsDashboardActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val sampleData = DashboardData(
-            lessons = 12,
-            quizzes = 8,
-            learners = 90,
-            lessonViews = listOf("Alphabets" to 50, "Conversations" to 30),
-            completionRate = 85f,
-            mostViewedLesson = "Alphabets",
-            leastViewedLesson = "Conversations",
-            quizCorrect = 80,
-            quizWrong = 20,
-            mostAttemptedQuiz = "Easy",
-            difficultyDistribution = mapOf(
-                "Easy" to 80, "Medium" to 50, "Difficult" to 30, "Pro" to 20
-            ),
-            perDifficultyCorrect = mapOf(
-                "Easy" to 80, "Medium" to 50, "Difficult" to 30, "Pro" to 20
-            ),
-            perDifficultyWrong = mapOf(
-                "Easy" to 20, "Medium" to 50, "Difficult" to 70, "Pro" to 80
-            )
-        )
-
-        setContent {
+        
+        // Validate role before showing screen - redirect to login if not admin role
+        RoleValidationUtil.validateRoleAndRedirect(this, "admin") { isValid ->
+            if (!isValid) {
+                return@validateRoleAndRedirect // Will redirect to login
+            }
+            
+            // Show screen only if role is valid
+            setContent {
             val context = LocalContext.current
             val bgColor = Color(0xFFF8F8F8)
+            val sharedPref = remember { context.getSharedPreferences("user_session", Context.MODE_PRIVATE) }
+            val userEmail = remember { sharedPref.getString("user_email", "") ?: "" }
+            val userRole = remember { sharedPref.getString("user_role", "admin") ?: "admin" }
+            
+            // Dynamic notification count
+            val notificationCount = rememberNotificationCount(userEmail, userRole)
+
+            // REAL-TIME ANALYTICS DATA STATE
+            var dashboardData by remember { mutableStateOf<DashboardData?>(null) }
+            var isLoading by remember { mutableStateOf(true) }
+            var errorMessage by remember { mutableStateOf<String?>(null) }
+            var refreshTrigger by remember { mutableStateOf(0) }
+            val analyticsRepository = remember { AnalyticsRepository() }
+            val scope = rememberCoroutineScope()
+            
+            // Load analytics data - triggers on refreshTrigger change
+            LaunchedEffect(refreshTrigger) {
+                val result = withContext(Dispatchers.IO) {
+                    analyticsRepository.getDashboardData()
+                }
+                withContext(Dispatchers.Main) {
+                    result.onSuccess { data ->
+                        dashboardData = data
+                        isLoading = false
+                        errorMessage = null
+                    }.onFailure { e ->
+                        if (dashboardData == null) {
+                            errorMessage = e.message ?: "Failed to load analytics"
+                            isLoading = false
+                        }
+                    }
+                }
+            }
+            
+            // REAL-TIME LISTENERS for automatic updates
+            DisposableEffect(Unit) {
+                val firestore = FirebaseFirestore.getInstance()
+                
+                // Set up real-time listeners for all collections that affect analytics
+                val listeners = mutableListOf<ListenerRegistration>()
+                
+                // Listener for lessons collection
+                val lessonsListener = firestore.collection("lessons")
+                    .addSnapshotListener { _, _ ->
+                        refreshTrigger++
+                    }
+                listeners.add(lessonsListener)
+                
+                // Listener for quizzes collection
+                val quizzesListener = firestore.collection("quizzes")
+                    .addSnapshotListener { _, _ ->
+                        refreshTrigger++
+                    }
+                listeners.add(quizzesListener)
+                
+                // Listener for users collection
+                val usersListener = firestore.collection("users")
+                    .whereEqualTo("role", "user")
+                    .addSnapshotListener { _, _ ->
+                        refreshTrigger++
+                    }
+                listeners.add(usersListener)
+                
+                // Listener for lesson_views collection (real-time view tracking)
+                val lessonViewsListener = firestore.collection("lesson_views")
+                    .addSnapshotListener { _, _ ->
+                        refreshTrigger++
+                    }
+                listeners.add(lessonViewsListener)
+                
+                // Listener for lesson_completions collection (real-time completion tracking)
+                val lessonCompletionsListener = firestore.collection("lesson_completions")
+                    .addSnapshotListener { _, _ ->
+                        refreshTrigger++
+                    }
+                listeners.add(lessonCompletionsListener)
+                
+                // Listener for quiz_attempts collection (real-time quiz tracking)
+                val quizAttemptsListener = firestore.collection("quiz_attempts")
+                    .addSnapshotListener { _, _ ->
+                        refreshTrigger++
+                    }
+                listeners.add(quizAttemptsListener)
+                
+                // Cleanup listeners when composable is disposed
+                onDispose {
+                    listeners.forEach { it.remove() }
+                }
+            }
 
             Scaffold(topBar = {
-                TopNav(notificationCount = 2, onProfileClick = {
+                TopNav(notificationCount = notificationCount, onProfileClick = {
                     context.startActivity(Intent(context, AdminSettingsActivity::class.java))
                 }, onTranslateClick = {
                     context.startActivity(
@@ -155,19 +247,104 @@ class AnalyticsDashboardActivity : ComponentActivity() {
                     context.startActivity(Intent(context, QuizManagementActivity::class.java))
                 })
             }) { paddingValues ->
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(bgColor)
-                        .verticalScroll(rememberScrollState())
                         .padding(paddingValues)
-                        .padding(horizontal = 24.dp, vertical = 20.dp)
                 ) {
-                    ModernDashboard(sampleData)
+                    when {
+                        isLoading -> {
+                            // Loading spinner centered in the middle of the screen
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .align(Alignment.Center),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = Color.Black,
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        }
+                        errorMessage != null && dashboardData == null -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .align(Alignment.Center),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                    modifier = Modifier.padding(24.dp)
+                                ) {
+                                    Text(
+                                        "Error: $errorMessage",
+                                        fontFamily = InterFontFamily,
+                                        color = Color.Red,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    )
+                                    Button(
+                                        onClick = {
+                                            isLoading = true
+                                            errorMessage = null
+                                            scope.launch(Dispatchers.IO) {
+                                                val result = analyticsRepository.getDashboardData()
+                                                withContext(Dispatchers.Main) {
+                                                    result.onSuccess { data ->
+                                                        dashboardData = data
+                                                        isLoading = false
+                                                    }.onFailure { e ->
+                                                        errorMessage = e.message ?: "Failed to load analytics"
+                                                        isLoading = false
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MainColor,
+                                            contentColor = Color.Black
+                                        )
+                                    ) {
+                                        Text("Retry", fontFamily = InterFontFamily)
+                                    }
+                                }
+                            }
+                        }
+                        dashboardData != null -> {
+                            // Dashboard content with scrollable column
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 24.dp, vertical = 20.dp)
+                            ) {
+                                ModernDashboard(dashboardData!!)
+                            }
+                        }
+                        else -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .align(Alignment.Center),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "No data available",
+                                    fontFamily = InterFontFamily,
+                                    color = Color(0xFF555555)
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        }
-    }
+            } // Close setContent
+        } // Close validateRoleAndRedirect lambda
+    } // Close onCreate
 }
 
 @SuppressLint("ContextCastToActivity")
@@ -195,9 +372,31 @@ fun ModernDashboard(data: DashboardData, isPdfExport: Boolean = false) {
         Row(
             modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            MetricCard("Lessons", data.lessons.toString(), Icons.Default.LibraryBooks)
-            MetricCard("Quizzes", data.quizzes.toString(), Icons.Default.Quiz)
-            MetricCard("Learners", data.learners.toString(), Icons.Default.People)
+            MetricCard(
+                "Lessons", 
+                data.lessons.toString(), 
+                Icons.Default.LibraryBooks,
+                onClick = {
+                    if (!isPdfExport) {
+                        context.startActivity(Intent(context, LearningManagementActivity::class.java))
+                    }
+                }
+            )
+            MetricCard(
+                "Quizzes", 
+                data.quizzes.toString(), 
+                Icons.Default.Quiz,
+                onClick = {
+                    if (!isPdfExport) {
+                        context.startActivity(Intent(context, QuizManagementActivity::class.java))
+                    }
+                }
+            )
+            MetricCard(
+                "Learners", 
+                data.learners.toString(), 
+                Icons.Default.People
+            )
         }
 
         Text(
@@ -208,16 +407,77 @@ fun ModernDashboard(data: DashboardData, isPdfExport: Boolean = false) {
             color = Color(0xFF1E1E1E)
         )
 
-        val lessonChartData = data.lessonViews.toMutableList()
-        lessonChartData.add("Completion Rate" to data.completionRate.roundToInt())
+        // Bar chart - ORIGINAL DESIGN: Always show 3 bars (Most Viewed, Least Viewed, Completion Rate)
+        // Fixed order and layout like original design, just dynamic data
+        val mostViewedValue = if (data.mostViewedLesson != "No views yet" && data.mostViewedCount > 0) data.mostViewedCount else 0
+        val leastViewedValue = if (data.leastViewedLesson != "No views yet" && data.leastViewedCount > 0) data.leastViewedCount.coerceAtLeast(1) else 0
+        val completionRateValue = data.completionRate.roundToInt().coerceIn(0, 100)
+        
+        val lessonChartData = listOf(
+            data.mostViewedLesson to mostViewedValue,
+            data.leastViewedLesson to leastViewedValue,
+            "Completion Rate" to completionRateValue
+        )
+
+        // Original bar chart design - always 3 bars, same layout as template
         GradientBarChart(lessonChartData, isPdfExport = isPdfExport)
 
         Row(
             modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            InfoCard("Most Viewed", data.mostViewedLesson, Modifier.weight(1f))
-            InfoCard("Least Viewed", data.leastViewedLesson, Modifier.weight(1f))
-            InfoCard("Completion Rate", "${data.completionRate}%", Modifier.weight(1f))
+            InfoCard(
+                "Most Viewed", 
+                data.mostViewedLesson, 
+                Modifier.weight(1f),
+                onClick = {
+                    if (!isPdfExport && 
+                        data.mostViewedLesson.isNotEmpty() && 
+                        data.mostViewedLesson != "No views yet" &&
+                        data.mostViewedLesson.trim().isNotEmpty()) {
+                        val titleToSearch = data.mostViewedLesson.replace("...", "").trim()
+                        if (titleToSearch.isNotEmpty()) {
+                            val intent = Intent(context, LearningManagementActivity::class.java).apply {
+                                putExtra("highlightLessonTitle", titleToSearch)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            }
+                            try {
+                                context.startActivity(intent)
+                            } catch (e: Exception) {
+                                Log.e("Analytics", "Failed to navigate: ${e.message}")
+                            }
+                        }
+                    }
+                }
+            )
+            InfoCard(
+                "Least Viewed", 
+                data.leastViewedLesson, 
+                Modifier.weight(1f),
+                onClick = {
+                    if (!isPdfExport && 
+                        data.leastViewedLesson.isNotEmpty() && 
+                        data.leastViewedLesson != "No views yet" &&
+                        data.leastViewedLesson.trim().isNotEmpty()) {
+                        val titleToSearch = data.leastViewedLesson.replace("...", "").trim()
+                        if (titleToSearch.isNotEmpty()) {
+                            val intent = Intent(context, LearningManagementActivity::class.java).apply {
+                                putExtra("highlightLessonTitle", titleToSearch)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            }
+                            try {
+                                context.startActivity(intent)
+                            } catch (e: Exception) {
+                                Log.e("Analytics", "Failed to navigate: ${e.message}")
+                            }
+                        }
+                    }
+                }
+            )
+            InfoCard(
+                "Completion Rate", 
+                "${data.completionRate}%", 
+                Modifier.weight(1f)
+            )
         }
 
         Text(
@@ -289,13 +549,32 @@ fun ModernDashboard(data: DashboardData, isPdfExport: Boolean = false) {
 }
 
 @Composable
-fun RowScope.MetricCard(title: String, value: String, icon: ImageVector) {
+fun RowScope.MetricCard(
+    title: String, 
+    value: String, 
+    icon: ImageVector,
+    onClick: (() -> Unit)? = null
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    
     Box(
         modifier = Modifier
             .weight(1f)
             .height(120.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White), contentAlignment = Alignment.Center
+            .background(Color.White)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        onClick = onClick,
+                        indication = null,
+                        interactionSource = interactionSource
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -327,26 +606,61 @@ fun RowScope.MetricCard(title: String, value: String, icon: ImageVector) {
 }
 
 @Composable
-fun InfoCard(title: String, value: String, modifier: Modifier = Modifier) {
-    Box(
+fun InfoCard(
+    title: String, 
+    value: String, 
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    singleLine: Boolean = false
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    
+    Card(
         modifier = modifier
             .height(80.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White),
-        contentAlignment = Alignment.Center
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        onClick = onClick,
+                        indication = null,
+                        interactionSource = interactionSource
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        colors = CardDefaults.cardColors(
+            containerColor = Color.White
+        ),
+        shape = RoundedCornerShape(12.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
-            Text(title, fontSize = 14.sp, fontFamily = InterFontFamily, color = Color(0xFF888888))
-            Text(
-                value,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                fontFamily = InterFontFamily,
-                color = Color(0xFF111111)
-            )
+            // Two line layout: title on first line, value on second line
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            ) {
+                Text(
+                    title, 
+                    fontSize = 13.sp,
+                    fontFamily = InterFontFamily, 
+                    color = Color(0xFF888888)
+                )
+                Text(
+                    value,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    fontFamily = InterFontFamily,
+                    color = Color(0xFF111111),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -355,6 +669,9 @@ fun InfoCard(title: String, value: String, modifier: Modifier = Modifier) {
 fun GradientBarChart(
     data: List<Pair<String, Int>>, modifier: Modifier = Modifier, isPdfExport: Boolean = false
 ) {
+    // ORIGINAL DESIGN: Always show exactly 3 bars with fixed layout
+    // Hide bars with zero values but maintain the 3-bar structure
+    val barCount = 3 // Always 3 bars like original design
     val density = LocalDensity.current
     val colors = listOf(Color(0xFF800000), Color(0xFFFFC107), Color(0xFF0D47A1))
 
@@ -380,10 +697,11 @@ fun GradientBarChart(
             .fillMaxWidth()
             .height(160.dp)
     ) {
-        val barCount = data.size
+        // Fixed layout: always 3 bars evenly spaced (like original design)
         val barWidth = size.width / (barCount * 2)
         val maxVal = (data.maxOfOrNull { it.second }?.toFloat() ?: 100f).coerceAtLeast(100f)
 
+        // Grid lines
         val gridLines = 4
         for (i in 0..gridLines) {
             val y = size.height - (size.height / gridLines) * i
@@ -395,38 +713,53 @@ fun GradientBarChart(
                 android.graphics.Paint().apply {
                     textAlign = android.graphics.Paint.Align.LEFT
                     textSize = with(density) { 12.sp.toPx() }
-                    color = android.graphics.Color.BLACK
+                    this.color = android.graphics.Color.BLACK
                 })
         }
 
-        animatedValues.forEachIndexed { index, anim ->
-            val value = anim.value
+        // Draw all 3 bars in fixed positions (original design layout)
+        data.forEachIndexed { index, (label, originalValue) ->
+            val value = animatedValues[index].value
             val centerX = (size.width / barCount) * (index + 0.5f)
             val topLeftX = centerX - barWidth / 2
-            val barHeight = (value / maxVal) * size.height
-            val topLeftY = size.height - barHeight
+            
+            // Only draw bar if value > 0 (hide zero bars but keep position)
+            if (value > 0 && originalValue > 0) {
+                val barHeight = (value / maxVal) * size.height
+                val topLeftY = size.height - barHeight
 
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    listOf(
-                        colors[index % colors.size], colors[index % colors.size]
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            colors[index % colors.size], colors[index % colors.size]
+                        )
+                    ),
+                    topLeft = Offset(topLeftX, topLeftY),
+                    size = Size(barWidth, barHeight),
+                    cornerRadius = CornerRadius(12f, 12f)
+                )
+
+                // Show value inside bar (original design: percentage or count)
+                if (barHeight > 20) {
+                    val displayValue = if (label == "Completion Rate") {
+                        "${originalValue}%"
+                    } else {
+                        originalValue.toString()
+                    }
+                    val paint = android.graphics.Paint().apply {
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        this.color = android.graphics.Color.WHITE
+                        textSize = with(density) { 14.sp.toPx() }
+                        isFakeBoldText = true
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(
+                        displayValue,
+                        centerX,
+                        topLeftY + barHeight / 2 + with(density) { 6.sp.toPx() },
+                        paint
                     )
-                ),
-                topLeft = Offset(topLeftX, topLeftY),
-                size = Size(barWidth, barHeight),
-                cornerRadius = CornerRadius(12f, 12f)
-            )
-
-            drawContext.canvas.nativeCanvas.drawText(
-                "${value.roundToInt()}%",
-                centerX,
-                topLeftY + barHeight / 2 + with(density) { 6.sp.toPx() },
-                android.graphics.Paint().apply {
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    color = android.graphics.Color.WHITE
-                    textSize = with(density) { 14.sp.toPx() }
-                    isFakeBoldText = true
-                })
+                }
+            }
         }
     }
 }
@@ -467,8 +800,9 @@ fun PieChartWithLegendInteractive(
             val values = listOf(displayCorrect, displayWrong)
             values.forEachIndexed { index, value ->
                 val sweep = if (total == 0f) 0f else (value / total) * 360f
+                val arcColor = colors[index]
                 drawArc(
-                    colors[index], startAngle = startAngle, sweepAngle = sweep, useCenter = true
+                    color = arcColor, startAngle = startAngle, sweepAngle = sweep, useCenter = true
                 )
 
                 val angleRad = Math.toRadians((startAngle + sweep / 2).toDouble())
@@ -476,13 +810,13 @@ fun PieChartWithLegendInteractive(
                 val x = (size.width / 2 + textRadius * cos(angleRad)).toFloat()
                 val y = (size.height / 2 + textRadius * sin(angleRad)).toFloat()
                 val percent = if (total == 0f) 0 else ((value / total) * 100).roundToInt()
-                drawContext.canvas.nativeCanvas.drawText(
-                    "$percent%", x, y, android.graphics.Paint().apply {
-                        textAlign = android.graphics.Paint.Align.CENTER
-                        textSize = with(density) { 14.sp.toPx() }
-                        color = android.graphics.Color.WHITE
-                        isFakeBoldText = true
-                    })
+                val paint = android.graphics.Paint().apply {
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    textSize = with(density) { 14.sp.toPx() }
+                    this.color = android.graphics.Color.WHITE
+                    isFakeBoldText = true
+                }
+                drawContext.canvas.nativeCanvas.drawText("$percent%", x, y, paint)
 
                 startAngle += sweep
             }
@@ -592,8 +926,8 @@ fun exportDashboardCSV(context: Context, data: DashboardData) {
             append("Quizzes,${data.quizzes}\n")
             append("Learners,${data.learners}\n")
             append("Completion Rate,${data.completionRate}\n")
-            append("Most Viewed Lesson,${data.mostViewedLesson}\n")
-            append("Least Viewed Lesson,${data.leastViewedLesson}\n")
+            append("Most Viewed Lesson,${data.mostViewedLesson} (${data.mostViewedCount} views)\n")
+            append("Least Viewed Lesson,${data.leastViewedLesson} (${data.leastViewedCount} views)\n")
             append("Quiz Correct,${data.quizCorrect}\n")
             append("Quiz Wrong,${data.quizWrong}\n")
             append("\nLesson Views\nLesson,Views\n")
