@@ -9,15 +9,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -25,35 +19,20 @@ import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,20 +42,39 @@ import com.example.expressora.dashboard.admin.communityspacemanagement.Community
 import com.example.expressora.dashboard.user.community_space.CommunitySpaceActivity
 import com.example.expressora.ui.theme.ExpressoraTheme
 import com.example.expressora.ui.theme.InterFontFamily
-import com.google.firebase.auth.FirebaseAuth
+import com.google.android.gms.auth.api.signin.*
+import com.google.android.gms.common.api.ApiException
+import com.google.firebase.auth.*
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 class LoginActivity : ComponentActivity() {
+
+    private lateinit var googleSignInClient: GoogleSignInClient
+    private val GOOGLE_SIGN_IN_REQUEST = 1002
+    private val firebaseAuth = FirebaseAuth.getInstance()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Initialize Google Sign-In
+        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            .requestIdToken(getString(R.string.default_web_client_id))
+            .requestEmail()
+            .build()
+
+        googleSignInClient = GoogleSignIn.getClient(this, gso)
+
         checkUserAndRedirect()
     }
 
+    // ---------------------------------------
+    // CHECK SESSION
+    // ---------------------------------------
     private fun checkUserAndRedirect() {
-        val currentUser = FirebaseAuth.getInstance().currentUser
-        if (currentUser != null) {
-            redirectToDashboard(currentUser.uid)
+        val current = FirebaseAuth.getInstance().currentUser
+        if (current != null) {
+            redirectToDashboard(current.uid)
         } else {
             checkSavedSession()
         }
@@ -84,11 +82,11 @@ class LoginActivity : ComponentActivity() {
 
     private fun checkSavedSession() {
         val sharedPref = getSharedPreferences("user_session", MODE_PRIVATE)
-        val userEmail = sharedPref.getString("user_email", null)
-        val userRole = sharedPref.getString("user_role", null)
+        val email = sharedPref.getString("user_email", null)
+        val role = sharedPref.getString("user_role", null)
 
-        if (userEmail != null && userRole != null) {
-            val intent = when (userRole) {
+        if (email != null && role != null) {
+            val intent = when (role) {
                 "admin" -> Intent(this, CommunitySpaceManagementActivity::class.java)
                 else -> Intent(this, CommunitySpaceActivity::class.java)
             }
@@ -97,112 +95,188 @@ class LoginActivity : ComponentActivity() {
             finish()
         } else {
             setContent {
-                ExpressoraTheme { LoginScreen() }
+                ExpressoraTheme {
+                    LoginScreen(onGoogleSignInClick = { signInWithGoogle() })
+                }
             }
         }
     }
 
+    // ---------------------------------------
+    // GOOGLE SIGN IN
+    // ---------------------------------------
+    private fun signInWithGoogle() {
+        googleSignInClient.signOut().addOnCompleteListener {
+            startActivityForResult(googleSignInClient.signInIntent, GOOGLE_SIGN_IN_REQUEST)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+
+        if (req == GOOGLE_SIGN_IN_REQUEST) {
+            if (res == RESULT_CANCELED) return
+
+            val task = GoogleSignIn.getSignedInAccountFromIntent(data)
+            try {
+                val account = task.getResult(ApiException::class.java)
+                val idToken = account?.idToken ?: return
+
+                val credential = GoogleAuthProvider.getCredential(idToken, null)
+                firebaseAuth.signInWithCredential(credential)
+                    .addOnSuccessListener { authRes ->
+                        authRes.user?.let { handlePostGoogleSignIn(it) }
+                    }
+                    .addOnFailureListener {
+                        Toast.makeText(this, "Google Sign-In Failed", Toast.LENGTH_LONG).show()
+                    }
+
+            } catch (e: ApiException) {
+                if (e.statusCode != 12501)
+                    Toast.makeText(this, "Google Sign-In Error", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun handlePostGoogleSignIn(user: FirebaseUser) {
+        val email = user.email ?: return
+        val firestore = FirebaseFirestore.getInstance()
+
+        firestore.collection("users")
+            .whereEqualTo("email", email)
+            .get()
+            .addOnSuccessListener { snap ->
+                if (snap.isEmpty) {
+                    Toast.makeText(this, "Account not found. Please sign up.", Toast.LENGTH_LONG).show()
+                    firebaseAuth.signOut()
+                } else {
+                    val doc = snap.documents[0]
+                    val role = doc.getString("role") ?: "user"
+
+                    saveSession(email, role)
+
+                    val intent = when (role) {
+                        "admin" -> Intent(this, CommunitySpaceManagementActivity::class.java)
+                        else -> Intent(this, CommunitySpaceActivity::class.java)
+                    }
+
+                    intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    startActivity(intent)
+                    finish()
+                }
+            }
+    }
+
+    // ---------------------------------------
+    // REDIRECT AFTER LOGIN
+    // ---------------------------------------
     private fun redirectToDashboard(uid: String) {
         val firestore = FirebaseFirestore.getInstance()
-        firestore.collection("users").document(uid).get().addOnSuccessListener { doc ->
-            if (doc.exists()) {
+        firestore.collection("users").document(uid).get()
+            .addOnSuccessListener { doc ->
+                if (!doc.exists()) {
+                    FirebaseAuth.getInstance().signOut()
+                    setContent {
+                        ExpressoraTheme { LoginScreen(onGoogleSignInClick = { signInWithGoogle() }) }
+                    }
+                    return@addOnSuccessListener
+                }
+
                 val role = doc.getString("role") ?: "user"
                 val intent = when (role) {
                     "admin" -> Intent(this, CommunitySpaceManagementActivity::class.java)
                     else -> Intent(this, CommunitySpaceActivity::class.java)
                 }
+
                 intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                 startActivity(intent)
                 finish()
-            } else {
-                FirebaseAuth.getInstance().signOut()
-                setContent { ExpressoraTheme { LoginScreen() } }
             }
-        }.addOnFailureListener {
-            Toast.makeText(this, "Failed to get user info", Toast.LENGTH_LONG).show()
-            setContent { ExpressoraTheme { LoginScreen() } }
+            .addOnFailureListener {
+                Toast.makeText(this, "Failed fetching user info", Toast.LENGTH_LONG).show()
+            }
+    }
+
+    private fun saveSession(email: String, role: String) {
+        val sp = getSharedPreferences("user_session", MODE_PRIVATE)
+        with(sp.edit()) {
+            putString("user_email", email)
+            putString("user_role", role)
+            apply()
         }
     }
 }
 
+// ====================================================================
+// COMPOSABLE UI (Unified + Improved + Clean)
+// ====================================================================
 @Composable
-fun LoginScreen() {
+fun LoginScreen(onGoogleSignInClick: () -> Unit = {}) {
+
     val context = LocalContext.current
     val repo = remember { AuthRepository() }
     val scope = rememberCoroutineScope()
-    val textColor = Color.Black
 
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
+    var visible by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
 
+    val textColor = Color.Black
     val gradient = Brush.verticalGradient(
-        colors = listOf(Color(0xFFFACC15), Color(0xFFF8F8F8)), startY = 0f, endY = 1000f
+        listOf(Color(0xFFFACC15), Color(0xFFF8F8F8)), 0f, 1000f
     )
 
-    val customSelectionColors = TextSelectionColors(
-        handleColor = Color(0xFFFACC15), backgroundColor = Color(0x33FACC15)
+    val selectionColors = TextSelectionColors(
+        handleColor = Color(0xFFFACC15),
+        backgroundColor = Color(0x33FACC15)
     )
 
-    CompositionLocalProvider(LocalTextSelectionColors provides customSelectionColors) {
+    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(brush = gradient),
-            contentAlignment = Alignment.Center
+                .background(gradient)
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
             ) {
-                Text(
-                    text = "WELCOME TO",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = textColor,
-                    fontFamily = InterFontFamily,
-                    textAlign = TextAlign.Center
-                )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                // ---------- HEADER ----------
+                Text("WELCOME TO",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp,
+                    fontFamily = InterFontFamily,
+                    color = textColor)
+
+                Spacer(Modifier.height(8.dp))
 
                 Image(
                     painter = painterResource(id = R.drawable.expressora_logo),
-                    contentDescription = "Expressora Logo",
-                    modifier = Modifier.size(100.dp)
+                    modifier = Modifier.size(100.dp),
+                    contentDescription = null
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(Modifier.height(8.dp))
 
-                Text(
-                    text = "EXPRESSORA",
-                    fontSize = 28.sp,
+                Text("EXPRESSORA",
                     fontWeight = FontWeight.Bold,
-                    color = textColor,
+                    fontSize = 28.sp,
                     fontFamily = InterFontFamily,
-                    textAlign = TextAlign.Center
-                )
+                    color = textColor)
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(Modifier.height(32.dp))
 
+                // ---------- EMAIL ----------
                 TextField(
                     value = email,
                     onValueChange = { email = it },
-                    placeholder = {
-                        Text(
-                            "Email",
-                            color = textColor,
-                            fontFamily = InterFontFamily,
-                            fontSize = 16.sp
-                        )
-                    },
-                    textStyle = TextStyle(
-                        fontFamily = InterFontFamily,
-                        fontSize = 16.sp,
-                        color = textColor
-                    ),
+                    placeholder = { Text("Email", color = textColor) },
+                    textStyle = TextStyle(color = textColor, fontFamily = InterFontFamily),
                     modifier = Modifier.width(300.dp),
                     singleLine = true,
                     colors = TextFieldDefaults.colors(
@@ -212,43 +286,30 @@ fun LoginScreen() {
                         unfocusedIndicatorColor = textColor,
                         cursorColor = textColor,
                         focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent
+                        unfocusedContainerColor = Color.Transparent
                     )
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(Modifier.height(16.dp))
 
+                // ---------- PASSWORD ----------
                 TextField(
                     value = password,
                     onValueChange = { password = it },
-                    placeholder = {
-                        Text(
-                            "Password",
-                            color = textColor,
-                            fontFamily = InterFontFamily,
-                            fontSize = 16.sp
-                        )
-                    },
-                    textStyle = TextStyle(
-                        fontFamily = InterFontFamily,
-                        fontSize = 16.sp,
-                        color = textColor
-                    ),
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    modifier = Modifier.width(300.dp),
+                    placeholder = { Text("Password", color = textColor) },
+                    textStyle = TextStyle(color = textColor, fontFamily = InterFontFamily),
                     singleLine = true,
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
-                        val image =
-                            if (passwordVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        IconButton(onClick = { visible = !visible }) {
                             Icon(
-                                imageVector = image,
-                                contentDescription = "Toggle Password",
+                                if (visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                contentDescription = null,
                                 tint = textColor
                             )
                         }
                     },
+                    modifier = Modifier.width(300.dp),
                     colors = TextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -256,74 +317,51 @@ fun LoginScreen() {
                         unfocusedIndicatorColor = textColor,
                         cursorColor = textColor,
                         focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent
+                        unfocusedContainerColor = Color.Transparent
                     )
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(Modifier.height(24.dp))
 
+                // ---------- LOGIN BUTTON ----------
                 Button(
                     onClick = {
                         when {
-                            email.isBlank() || password.isBlank() -> {
-                                Toast.makeText(
-                                    context,
-                                    "Please enter both email and password",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                            !Patterns.EMAIL_ADDRESS.matcher(email).matches() -> {
-                                Toast.makeText(context, "Invalid email format", Toast.LENGTH_SHORT)
-                                    .show()
-                            }
+                            email.isBlank() || password.isBlank() ->
+                                Toast.makeText(context, "Enter email & password", Toast.LENGTH_SHORT).show()
+
+                            !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
+                                Toast.makeText(context, "Invalid email format", Toast.LENGTH_SHORT).show()
+
                             else -> {
                                 scope.launch {
-                                    isLoading = true
-                                    val (success, role, errorCode) = repo.loginUser(
-                                        email.trim(),
-                                        password.trim()
-                                    )
-                                    isLoading = false
+                                    loading = true
+                                    val (ok, role, err) = repo.loginUser(email.trim(), password.trim())
+                                    loading = false
 
-                                    if (success) {
-                                        Toast.makeText(
-                                            context,
-                                            "Login successful",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-
-                                        val sharedPref = context.getSharedPreferences(
-                                            "user_session",
-                                            Context.MODE_PRIVATE
-                                        )
-                                        with(sharedPref.edit()) {
+                                    if (ok) {
+                                        Toast.makeText(context, "Login successful", Toast.LENGTH_SHORT).show()
+                                        val sp = context.getSharedPreferences("user_session", Context.MODE_PRIVATE)
+                                        with(sp.edit()) {
                                             putString("user_email", email.trim())
                                             putString("user_role", role)
                                             apply()
                                         }
 
                                         val intent = when (role) {
-                                            "admin" -> Intent(
-                                                context,
-                                                CommunitySpaceManagementActivity::class.java
-                                            )
-
-                                            else -> Intent(
-                                                context,
-                                                CommunitySpaceActivity::class.java
-                                            )
+                                            "admin" -> Intent(context, CommunitySpaceManagementActivity::class.java)
+                                            else -> Intent(context, CommunitySpaceActivity::class.java)
                                         }
-                                        intent.flags =
-                                            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                                         context.startActivity(intent)
+
                                     } else {
-                                        val message = when (errorCode) {
+                                        val msg = when (err) {
                                             "INVALID_PASSWORD" -> "Incorrect password"
                                             "USER_NOT_FOUND" -> "Account not found"
-                                            else -> "Login failed. Try again."
+                                            else -> "Login failed"
                                         }
-                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             }
@@ -331,70 +369,63 @@ fun LoginScreen() {
                     },
                     modifier = Modifier
                         .width(150.dp)
-                        .height(35.dp),
+                        .height(40.dp),
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFFFACC15),
                         contentColor = textColor
                     )
                 ) {
-                    if (isLoading) {
+                    if (loading)
                         CircularProgressIndicator(
-                            color = textColor, modifier = Modifier.size(18.dp), strokeWidth = 2.dp
+                            color = textColor,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
                         )
-                    } else {
-                        Text(
-                            "Log In",
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = InterFontFamily,
-                            color = textColor
+                    else Text("Log In", fontFamily = InterFontFamily)
+                }
+
+                Spacer(Modifier.height(24.dp))
+
+                // ---------- GOOGLE SIGN IN ----------
+                Text("Or sign in with", fontSize = 14.sp, color = textColor)
+                Spacer(Modifier.height(8.dp))
+
+                Surface(
+                    modifier = Modifier.size(50.dp).clip(CircleShape).clickable { onGoogleSignInClick() },
+                    color = Color(0xFF0F172A),
+                    shape = CircleShape,
+                    shadowElevation = 4.dp
+                ) {
+                    Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        Image(
+                            painter = painterResource(id = R.drawable.google_logo),
+                            contentDescription = "Google Login",
+                            modifier = Modifier.size(35.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(Modifier.height(24.dp))
 
-                val registerText = buildAnnotatedString {
+                // ---------- REGISTER ----------
+                val register = buildAnnotatedString {
                     append("Don’t have an account?\n")
-                    withStyle(style = SpanStyle(fontWeight = FontWeight.SemiBold)) { append("Register Now") }
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Register Now") }
                 }
+                ClickableText(register, style = TextStyle(color = textColor), onClick = {
+                    context.startActivity(Intent(context, RegisterActivity::class.java))
+                })
 
-                ClickableText(
-                    text = registerText,
-                    style = TextStyle(
-                        fontSize = 14.sp,
-                        color = textColor,
-                        textAlign = TextAlign.Center,
-                        fontFamily = InterFontFamily
-                    ),
-                    onClick = { offset ->
-                        val registerPart = "Register Now"
-                        val startIndex = registerText.indexOf(registerPart)
-                        val endIndex = startIndex + registerPart.length
-                        if (offset in startIndex until endIndex) {
-                            context.startActivity(Intent(context, RegisterActivity::class.java))
-                        }
-                    }
-                )
+                Spacer(Modifier.height(24.dp))
 
-                Spacer(modifier = Modifier.height(32.dp))
-
-                val resetText = buildAnnotatedString {
-                    withStyle(style = SpanStyle(fontWeight = FontWeight.SemiBold)) { append("Forgot Password") }
+                // ---------- RESET PASSWORD ----------
+                val reset = buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Forgot Password") }
                 }
-
-                ClickableText(
-                    text = resetText,
-                    style = TextStyle(
-                        fontSize = 14.sp,
-                        color = textColor,
-                        textAlign = TextAlign.Center,
-                        fontFamily = InterFontFamily
-                    ),
-                    onClick = {
-                        context.startActivity(Intent(context, ResetPasswordActivity::class.java))
-                    }
-                )
+                ClickableText(reset, style = TextStyle(color = textColor), onClick = {
+                    context.startActivity(Intent(context, ResetPasswordActivity::class.java))
+                })
             }
         }
     }
